@@ -29,3 +29,15 @@ datasources:
     user: readonly
     password: ${CLICKHOUSE_PROD_PASS}
     database: default
+
+  # RabbitMQ management API (read-only: queues, consumers, vhosts, overview).
+  # Use a user with only the 'monitoring' tag. Port-forward 15672 if needed:
+  #   ssh -N -L 15672:<broker-host>:15672 <jump-host>
+  # query is JSON: {"resource": "queues", "vhost": "uphost", "name_prefix": "qp-"}
+  #            or: {"resource": "consumers", "vhost": "uphost", "queue": "qp-med"}
+  rabbit-low-prod:
+    type: rabbitmq
+    url: http://127.0.0.1:15672
+    user: monitoring
+    password: ${RABBIT_LOW_MON_PASS}
+    vhost: uphost

@@ -3,6 +3,7 @@ from .clickhouse import ClickHouseClient
 from .metabase import MetabaseClient
 from .mongo import MongoDBClient
 from .mysql import MySQLClient
+from .rabbitmq import RabbitMQClient
 from .redash import RedashClient
 
 REGISTRY: dict[str, type[BaseClient]] = {
@@ -11,6 +12,7 @@ REGISTRY: dict[str, type[BaseClient]] = {
     "clickhouse": ClickHouseClient,
     "redash": RedashClient,
     "metabase": MetabaseClient,
+    "rabbitmq": RabbitMQClient,
 }
 
 

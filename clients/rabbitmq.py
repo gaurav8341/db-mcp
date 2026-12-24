@@ -1,0 +1,131 @@
+import json
+from urllib.parse import quote
+
+import httpx
+
+from .base import BaseClient
+
+ROW_LIMIT = 500
+
+# Read-only by construction: this client only ever issues GET, and only to these
+# management API resources. It never calls /api/queues/<vhost>/<queue>/get, which
+# reads (and briefly removes) message bodies.
+RESOURCES = ("overview", "vhosts", "queues", "consumers")
+
+QUEUE_FIELDS = (
+    "name", "vhost", "state", "type", "node", "policy", "consumers",
+    "messages_ready", "messages_unacknowledged", "messages", "idle_since",
+)
+
+
+def _rate(stats: dict, key: str):
+    return (stats.get(key + "_details") or {}).get("rate")
+
+
+class RabbitMQClient(BaseClient):
+    """
+    Read-only probe on the RabbitMQ management HTTP API.
+
+    The query is JSON:
+      {"resource": "queues", "vhost": "uphost", "name_prefix": "qp-"}
+      {"resource": "queues", "vhost": "uphost", "name": "qp-med"}
+      {"resource": "queues", "vhost": "uphost", "name_contains": "webhook"}
+      {"resource": "queues", "vhost": "uphost"}   (all queues; celeryev.* and *.pidbox
+                                                    are hidden unless "include_internal": true)
+      {"resource": "consumers", "vhost": "uphost", "queue": "qp-med"}
+      {"resource": "vhosts"}  or  {"resource": "overview"}
+    "vhost" falls back to the datasource's "vhost" setting.
+    """
+
+    def connect(self) -> None:
+        self._base_url = self.cfg["url"].rstrip("/")
+        self._auth = (self.cfg["user"], self.cfg["password"])
+        self._http = httpx.Client(auth=self._auth, timeout=30)
+
+    def _get(self, path: str):
+        res = self._http.get(f"{self._base_url}/api/{path}")
+        if res.status_code == 401:
+            raise PermissionError(
+                "RabbitMQ rejected the login (401). The user needs the 'monitoring' "
+                "(or 'management') tag: " + res.text[:200]
+            )
+        res.raise_for_status()
+        return res.json()
+
+    def execute(self, query: str) -> tuple[list[dict], bool]:
+        spec = json.loads(query)
+        resource = spec.get("resource")
+        if resource not in RESOURCES:
+            raise ValueError(f"resource must be one of {list(RESOURCES)}")
+
+        vhost = spec.get("vhost") or self.cfg.get("vhost")
+        if resource == "overview":
+            data = self._get("overview")
+            rows = [{
+                "rabbitmq_version": data.get("rabbitmq_version"),
+                "cluster_name": data.get("cluster_name"),
+                "queue_totals": data.get("queue_totals"),
+                "object_totals": data.get("object_totals"),
+            }]
+        elif resource == "vhosts":
+            rows = [{"name": v["name"]} for v in self._get("vhosts")]
+        elif resource == "queues":
+            rows = self._queues(vhost, spec)
+        else:
+            rows = self._consumers(vhost, spec)
+
+        truncated = len(rows) > ROW_LIMIT
+        return rows[:ROW_LIMIT], truncated
+
+    def _queues(self, vhost, spec) -> list[dict]:
+        if not vhost:
+            raise ValueError("vhost is required for queues")
+        if spec.get("name"):
+            data = [self._get(f"queues/{quote(vhost, safe='')}/{quote(spec['name'], safe='')}")]
+        else:
+            data = self._get(f"queues/{quote(vhost, safe='')}")
+        prefix = spec.get("name_prefix")
+        contains = spec.get("name_contains")
+        include_internal = spec.get("include_internal", False)
+        rows = []
+        for q in data:
+            name = q["name"]
+            if prefix and not name.startswith(prefix):
+                continue
+            if contains and contains not in name:
+                continue
+            if not include_internal and (name.startswith("celeryev.") or name.endswith(".pidbox")):
+                continue
+            row = {k: q.get(k) for k in QUEUE_FIELDS}
+            stats = q.get("message_stats") or {}
+            for key in ("publish", "deliver_get", "ack", "redeliver"):
+                row[key + "_total"] = stats.get(key)
+                row[key + "_rate"] = _rate(stats, key)
+            row["message_ttl_ms"] = (q.get("effective_policy_definition") or {}).get("message-ttl")
+            rows.append(row)
+        return rows
+
+    def _consumers(self, vhost, spec) -> list[dict]:
+        if not vhost:
+            raise ValueError("vhost is required for consumers")
+        data = self._get(f"consumers/{quote(vhost, safe='')}")
+        queue = spec.get("queue")
+        rows = []
+        for c in data:
+            name = (c.get("queue") or {}).get("name")
+            if queue and name != queue:
+                continue
+            ch = c.get("channel_details") or {}
+            rows.append({
+                "queue": name,
+                "peer_host": ch.get("peer_host"),
+                "connection": ch.get("connection_name"),
+                "consumer_tag": c.get("consumer_tag"),
+                "active": c.get("active"),
+                "ack_required": c.get("ack_required"),
+                "prefetch_count": c.get("prefetch_count"),
+            })
+        return rows
+
+    def close(self) -> None:
+        self._http.close()

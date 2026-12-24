@@ -25,6 +25,7 @@ Results are capped at 500 rows — add a `LIMIT` clause for large tables.
 | MySQL | ✅ |
 | MongoDB | ✅ (query is JSON: `{"collection": "x", "filter": {...}, "limit": 10}` or `{"collection": "x", "pipeline": [...]}`; `$out`/`$merge` blocked) |
 | ClickHouse | ✅ (SQL; connection opened with `readonly=1`) |
+| RabbitMQ | ✅ (management API, GET only; query is JSON: `{"resource": "queues", "vhost": "uphost", "name_prefix": "qp-"}`, `{"resource": "consumers", "vhost": "uphost", "queue": "qp-med"}`, `{"resource": "vhosts"}` or `{"resource": "overview"}`; never reads message bodies) |
 | Redash | planned |
 | Metabase | planned |
 
