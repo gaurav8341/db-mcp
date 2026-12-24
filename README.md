@@ -25,7 +25,7 @@ Results are capped at 500 rows — add a `LIMIT` clause for large tables.
 | MySQL | ✅ |
 | MongoDB | ✅ (query is JSON: `{"collection": "x", "filter": {...}, "limit": 10}` or `{"collection": "x", "pipeline": [...]}`; `$out`/`$merge` blocked) |
 | ClickHouse | ✅ (SQL; connection opened with `readonly=1`) |
-| RabbitMQ | ✅ (management API, GET only; query is JSON: `{"resource": "queues", "vhost": "uphost", "name_prefix": "qp-"}`, `{"resource": "consumers", "vhost": "uphost", "queue": "qp-med"}`, `{"resource": "exchanges", "vhost": "uphost", "name_prefix": "eis."}`, `{"resource": "bindings", "vhost": "uphost", "source": "eis.orders"}`, `{"resource": "vhosts"}` or `{"resource": "overview"}`; never reads message bodies) |
+| RabbitMQ | ✅ (management API, GET only; query is JSON: `{"resource": "queues", "vhost": "uphost", "name_prefix": "qp-"}`, `{"resource": "consumers", "vhost": "uphost", "queue": "qp-med"}`, `{"resource": "exchanges", "vhost": "uphost", "name_prefix": "eis."}`, `{"resource": "bindings", "vhost": "uphost", "source": "eis.orders"}`, `{"resource": "connections", "peer_host": "10.0.0.1"}`, `{"resource": "nodes"}` (alarms, memory, disk), `{"resource": "vhosts"}` or `{"resource": "overview"}`; never reads message bodies) |
 | Redash | planned |
 | Metabase | planned |
 

@@ -10,7 +10,8 @@ ROW_LIMIT = 500
 # Read-only by construction: this client only ever issues GET, and only to these
 # management API resources. It never calls /api/queues/<vhost>/<queue>/get, which
 # reads (and briefly removes) message bodies.
-RESOURCES = ("overview", "vhosts", "queues", "consumers", "exchanges", "bindings")
+RESOURCES = ("overview", "vhosts", "queues", "consumers", "exchanges", "bindings",
+             "connections", "nodes")
 
 QUEUE_FIELDS = (
     "name", "vhost", "state", "type", "node", "policy", "consumers",
@@ -40,6 +41,12 @@ class RabbitMQClient(BaseClient):
       {"resource": "bindings", "vhost": "uphost", "destination": "orders_biz_1"}
                                 (routing_key and arguments show what each binding matches,
                                  e.g. the biz_id header of a headers exchange)
+      {"resource": "connections", "vhost": "uphost", "peer_host": "172.23.174.213"}
+                                (also user / state; shows channels, state, traffic rates and the
+                                 client product. state "blocked"/"blocking" means the broker is
+                                 refusing publishes)
+      {"resource": "nodes"}     (health per broker node: memory/disk alarms, free disk, fds,
+                                 sockets, uptime; "alarms" lists what is set)
       {"resource": "vhosts"}  or  {"resource": "overview"}
     "vhost" falls back to the datasource's "vhost" setting.
     """
@@ -82,6 +89,10 @@ class RabbitMQClient(BaseClient):
             rows = self._exchanges(vhost, spec)
         elif resource == "bindings":
             rows = self._bindings(vhost, spec)
+        elif resource == "connections":
+            rows = self._connections(vhost, spec)
+        elif resource == "nodes":
+            rows = self._nodes()
         else:
             rows = self._consumers(vhost, spec)
 
@@ -171,6 +182,60 @@ class RabbitMQClient(BaseClient):
                 "destination_type": b.get("destination_type"),
                 "routing_key": b.get("routing_key"),
                 "arguments": b.get("arguments"),
+            })
+        return rows
+
+    def _connections(self, vhost, spec) -> list[dict]:
+        # connections are listed for the whole broker; narrow by vhost only when asked
+        data = self._get("connections")
+        wanted_vhost = spec.get("vhost")
+        peer_host = spec.get("peer_host")
+        user = spec.get("user")
+        state = spec.get("state")
+        rows = []
+        for c in data:
+            if wanted_vhost and c.get("vhost") != wanted_vhost:
+                continue
+            if peer_host and c.get("peer_host") != peer_host:
+                continue
+            if user and c.get("user") != user:
+                continue
+            if state and c.get("state") != state:
+                continue
+            props = c.get("client_properties") or {}
+            rows.append({
+                "name": c.get("name"),
+                "vhost": c.get("vhost"),
+                "user": c.get("user"),
+                "peer_host": c.get("peer_host"),
+                "state": c.get("state"),
+                "channels": c.get("channels"),
+                "connected_at": c.get("connected_at"),
+                "client_product": props.get("product"),
+                "recv_bytes_rate": _rate(c, "recv_oct"),
+                "send_bytes_rate": _rate(c, "send_oct"),
+            })
+        return rows
+
+    def _nodes(self) -> list[dict]:
+        rows = []
+        for n in self._get("nodes"):
+            alarms = [name for name, key in (("memory", "mem_alarm"), ("disk", "disk_free_alarm"))
+                      if n.get(key)]
+            rows.append({
+                "name": n.get("name"),
+                "running": n.get("running"),
+                "uptime_ms": n.get("uptime"),
+                "alarms": alarms,
+                "mem_used": n.get("mem_used"),
+                "mem_limit": n.get("mem_limit"),
+                "disk_free": n.get("disk_free"),
+                "disk_free_limit": n.get("disk_free_limit"),
+                "fd_used": n.get("fd_used"),
+                "fd_total": n.get("fd_total"),
+                "sockets_used": n.get("sockets_used"),
+                "sockets_total": n.get("sockets_total"),
+                "partitions": n.get("partitions"),
             })
         return rows
 
