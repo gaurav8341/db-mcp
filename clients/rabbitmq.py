@@ -10,7 +10,7 @@ ROW_LIMIT = 500
 # Read-only by construction: this client only ever issues GET, and only to these
 # management API resources. It never calls /api/queues/<vhost>/<queue>/get, which
 # reads (and briefly removes) message bodies.
-RESOURCES = ("overview", "vhosts", "queues", "consumers")
+RESOURCES = ("overview", "vhosts", "queues", "consumers", "exchanges", "bindings")
 
 QUEUE_FIELDS = (
     "name", "vhost", "state", "type", "node", "policy", "consumers",
@@ -33,6 +33,13 @@ class RabbitMQClient(BaseClient):
       {"resource": "queues", "vhost": "uphost"}   (all queues; celeryev.* and *.pidbox
                                                     are hidden unless "include_internal": true)
       {"resource": "consumers", "vhost": "uphost", "queue": "qp-med"}
+      {"resource": "exchanges", "vhost": "uphost", "name_prefix": "eis."}
+                                (also name / name_contains; the default "" exchange and
+                                 amq.* are hidden unless "include_internal": true)
+      {"resource": "bindings", "vhost": "uphost", "source": "eis.orders"}
+      {"resource": "bindings", "vhost": "uphost", "destination": "orders_biz_1"}
+                                (routing_key and arguments show what each binding matches,
+                                 e.g. the biz_id header of a headers exchange)
       {"resource": "vhosts"}  or  {"resource": "overview"}
     "vhost" falls back to the datasource's "vhost" setting.
     """
@@ -71,6 +78,10 @@ class RabbitMQClient(BaseClient):
             rows = [{"name": v["name"]} for v in self._get("vhosts")]
         elif resource == "queues":
             rows = self._queues(vhost, spec)
+        elif resource == "exchanges":
+            rows = self._exchanges(vhost, spec)
+        elif resource == "bindings":
+            rows = self._bindings(vhost, spec)
         else:
             rows = self._consumers(vhost, spec)
 
@@ -103,6 +114,64 @@ class RabbitMQClient(BaseClient):
                 row[key + "_rate"] = _rate(stats, key)
             row["message_ttl_ms"] = (q.get("effective_policy_definition") or {}).get("message-ttl")
             rows.append(row)
+        return rows
+
+    def _exchanges(self, vhost, spec) -> list[dict]:
+        if not vhost:
+            raise ValueError("vhost is required for exchanges")
+        data = self._get(f"exchanges/{quote(vhost, safe='')}")
+        name_eq = spec.get("name")
+        prefix = spec.get("name_prefix")
+        contains = spec.get("name_contains")
+        include_internal = spec.get("include_internal", False)
+        rows = []
+        for e in data:
+            name = e["name"]
+            if name_eq and name != name_eq:
+                continue
+            if prefix and not name.startswith(prefix):
+                continue
+            if contains and contains not in name:
+                continue
+            if not include_internal and (name == "" or name.startswith("amq.")):
+                continue
+            stats = e.get("message_stats") or {}
+            rows.append({
+                "name": name,
+                "vhost": e.get("vhost"),
+                "type": e.get("type"),
+                "durable": e.get("durable"),
+                "internal": e.get("internal"),
+                "alternate_exchange": (e.get("arguments") or {}).get("alternate-exchange"),
+                "arguments": e.get("arguments"),
+                "publish_in_total": stats.get("publish_in"),
+                "publish_out_total": stats.get("publish_out"),
+            })
+        return rows
+
+    def _bindings(self, vhost, spec) -> list[dict]:
+        if not vhost:
+            raise ValueError("vhost is required for bindings")
+        data = self._get(f"bindings/{quote(vhost, safe='')}")
+        source = spec.get("source")
+        destination = spec.get("destination")
+        include_internal = spec.get("include_internal", False)
+        rows = []
+        for b in data:
+            if source is not None and b.get("source") != source:
+                continue
+            if destination is not None and b.get("destination") != destination:
+                continue
+            # the default exchange ("") has an implicit binding per queue; it is noise
+            if not include_internal and b.get("source") == "":
+                continue
+            rows.append({
+                "source": b.get("source"),
+                "destination": b.get("destination"),
+                "destination_type": b.get("destination_type"),
+                "routing_key": b.get("routing_key"),
+                "arguments": b.get("arguments"),
+            })
         return rows
 
     def _consumers(self, vhost, spec) -> list[dict]:
